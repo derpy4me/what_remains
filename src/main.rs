@@ -8,8 +8,8 @@ use rand::RngExt;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal, backend::CrosstermBackend};
-use std::io::Stdout;
 use std::cmp::{max, min};
+use std::io::Stdout;
 
 // --- Tile Types ---
 #[derive(Clone)]
@@ -93,6 +93,7 @@ impl Rect {
 // --- Map ---
 struct Map {
     tiles: Vec<TileType>,
+    visible: Vec<bool>, // true if the player can currently see this tile
     width: usize,
     height: usize,
     rooms: Vec<Rect>, // generated rooms — used for player spawn, monsters, items later
@@ -102,9 +103,11 @@ impl Map {
     pub fn new(width: usize, height: usize) -> Self {
         // Start with all walls — rooms will be carved out below
         let tiles = vec![TileType::Wall; width * height];
+        let visible = vec![false; width * height];
         let rooms = Vec::new();
         let mut map = Map {
             tiles,
+            visible,
             width,
             height,
             rooms,
@@ -117,18 +120,6 @@ impl Map {
 
         let mut rng = rand::rng();
 
-        // TODO(human): generate rooms
-        //
-        // Loop max_rooms times. Each iteration:
-        //   1. Pick random width and height using rng.gen_range(min_room_size..max_room_size)
-        //   2. Pick random x and y so the room fits inside the map (leave 1 tile border)
-        //      x range: 1..map.width - room_width - 1
-        //      y range: 1..map.height - room_height - 1
-        //   3. Create a Rect with those values
-        //   4. Call map.carve_room(&room) to carve it out
-        //   5. If map.rooms is not empty, call map.carve_corridor() to connect to the previous room
-        //   6. Push the room into map.rooms
-
         for _ in 0..max_rooms {
             let height = rng.random_range(min_room_size..max_room_size);
             let width = rng.random_range(min_room_size..max_room_size);
@@ -137,10 +128,7 @@ impl Map {
             let room_rect = Rect::new(map_x, map_y, width, height);
             map.carve_room(&room_rect);
             if !map.rooms.is_empty() {
-                map.carve_corridor(
-                    map.rooms.last().unwrap().center(),
-                    room_rect.center(),
-                );
+                map.carve_corridor(map.rooms.last().unwrap().center(), room_rect.center());
             }
             map.rooms.push(room_rect);
         }
@@ -149,11 +137,6 @@ impl Map {
     }
 
     fn carve_room(&mut self, room: &Rect) {
-        // TODO(human): set every tile inside the room to Floor
-        //
-        // Loop y from room.y to room.y + room.height
-        // Loop x from room.x to room.x + room.width
-        // Set the tile at (x, y) to TileType::Floor using get_index_from_2d_coord
         for x in room.x..(room.x + room.width) {
             for y in room.y..(room.y + room.height) {
                 let index = self.get_index_from_2d_coord(x, y);
@@ -175,6 +158,34 @@ impl Map {
 
     pub fn get_index_from_2d_coord(&self, x_coord: usize, y_coord: usize) -> usize {
         y_coord * self.width + x_coord
+    }
+
+    pub fn update_fov(&mut self, px: i32, py: i32, radius: i32) {
+        // TODO(human): implement field of view
+        //
+        // Step 1: Reset all visibility
+        //   Set every value in self.visible to false.
+        //   Hint: iterate with self.visible.iter_mut() and dereference each item with *v = false
+        //
+        // Step 2: Mark tiles within radius as visible
+        //   Loop y from 0..self.height (cast to i32)
+        //   Loop x from 0..self.width (cast to i32)
+        //   Calculate dx = x - px, dy = y - py
+        //   If dx*dx + dy*dy <= radius*radius, mark that tile visible
+        //   Get the index with get_index_from_2d_coord (cast x and y back to usize)
+        self.visible.iter_mut().for_each(|visible| *visible = false);
+        for y in 0..self.height {
+            let y = y as i32;
+            for x in 0..self.width {
+                let x = x as i32;
+                let dx = x - px;
+                let dy = y - py;
+                if dx * dx + dy * dy <= radius * radius {
+                    let index = self.get_index_from_2d_coord(x as usize, y as usize);
+                    self.visible[index] = true;
+                }
+            }
+        }
     }
 }
 
@@ -207,12 +218,13 @@ fn try_move(player: &mut Player, dx: i32, dy: i32, map: &Map) {
 }
 
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> Result<()> {
-    let map = Map::new(40, 20);
+    let mut map = Map::new(40, 20);
     // Place player at the center of the first generated room
     let (px, py) = map.rooms[0].center();
     let mut player = Player::new(px as i32, py as i32);
 
     loop {
+        map.update_fov(player.x, player.y, 5);
         terminal.draw(|frame| ui(frame, &map, &player))?;
 
         match event::read()? {
@@ -239,11 +251,13 @@ fn ui(frame: &mut Frame, map: &Map, player: &Player) {
             let index = map.get_index_from_2d_coord(x, y);
             if index == player.get_player_index(map.width) {
                 tiles += EntityType::Player.to_str();
-            } else {
+            } else if map.visible[index] {
                 tiles += map.tiles[index].to_str();
+            } else {
+                tiles += " "; // hidden — fog of war
             }
         }
-        tiles += &"\n";
+        tiles += "\n";
     }
     frame.render_widget(Paragraph::new(tiles.as_str()), areas[1]);
 }
